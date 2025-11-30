@@ -71,7 +71,7 @@ public static class UsersApi
 
     public static async Task<Results<BadRequest<string>, Accepted>> Inbox(string userId, [FromBody] IObject obj, IConfiguration configuration, ActivityPubDbContext dbContext, ActivityPubService activityPub)
     {
-        UserInfo? user = dbContext.Users.Find($"{configuration["HostUrls:Server"]}/Users/{userId}");
+        UserInfo? user = await dbContext.Users.FindAsync($"{configuration["HostUrls:Server"]}/Users/{userId}");
         if (user is null)
         {
             return TypedResults.BadRequest("User could not be found.");
@@ -80,56 +80,14 @@ public static class UsersApi
         switch (obj)
         {
             case Follow follow:
-                if (follow.Actor is null)
+                try
                 {
-                    return TypedResults.BadRequest("Follow request had no actor.");
+                    return TypedResults.Accepted(await new FollowHandler(dbContext, activityPub, configuration).Follow(userId, follow));
                 }
-                if (activityPub.GetPersonId(follow.Object?.First()) is not string objectPersonId)
+                catch (Exception ex)
                 {
-                    return TypedResults.BadRequest("The Object was not a Link or did not have a id.");
+                    return TypedResults.BadRequest(ex.Message);
                 }
-                if (objectPersonId != $"{configuration["HostUrls:Server"]}/Users/{userId}")
-                {
-                    return TypedResults.BadRequest("The Object Id did not match the address of this inbox.");
-                }
-                Uri? inbox = await activityPub.GetInboxUriAsync(follow.Actor.First());
-                if (inbox is null)
-                {
-                    return TypedResults.BadRequest("The User had no inbox specified.");
-                }
-
-                Accept accept = new Accept()
-                {
-                    Actor = new List<Link>() { new() { Href = new($"{configuration["HostUrls:Server"]}/Users/{userId}") } },
-                    Id = $"{configuration["HostUrls:Server"]}/Activity/{Guid.NewGuid()}",
-                    Object = new List<IObject>() { follow }
-                };
-                HttpResponseMessage response = await activityPub.PostAsync(accept, inbox);
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    return TypedResults.BadRequest("Could not send Accept message.");
-                }
-                if (activityPub.GetPersonId(follow.Actor.First()) is not string followerId)
-                {
-                    return TypedResults.BadRequest("The Actor was not a Link or did not have a id.");
-                }
-
-                if (dbContext.FollowRelations.Find(followerId, userId) is not null)
-                {
-                    return TypedResults.Accepted("Accepted as the Actor already followed the Object.");
-                }
-                UserInfo dbUser = dbContext.Users.Find($"{configuration["HostUrls:Server"]}/Users/{userId}")!;
-                UserInfo? dbFollower = dbContext.Users.Find(followerId);
-                if (dbFollower is null)
-                {
-                    dbFollower = new("Some Follower", followerId);
-                    dbContext.Add(dbFollower);
-                }
-                dbContext.Add(new FollowRelation(dbFollower.Id, dbUser.Id));
-                dbContext.SaveChanges();
-
-                return TypedResults.Accepted("Accepted");
             case Undo undo:
                 switch (undo.Object?.First())
                 {
@@ -144,7 +102,7 @@ public static class UsersApi
                             return TypedResults.BadRequest($"Could not Undo Follow because the Actor was not following the Object.");
                         }
                         dbContext.FollowRelations.Remove(followRelation);
-                        dbContext.SaveChanges();
+                        await dbContext.SaveChangesAsync();
                         return TypedResults.Accepted("Accepted");
                     default:
                         return TypedResults.BadRequest(Serialize(undo.Object));
